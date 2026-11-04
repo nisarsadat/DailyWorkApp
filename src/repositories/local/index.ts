@@ -1,0 +1,9 @@
+export { BaseLocalRepository } from './base-local-repository';
+export { AccountLocalRepository } from './account-local-repository';
+export { CategoryLocalRepository } from './category-local-repository';
+export { TransactionLocalRepository } from './transaction-local-repository';
+export { LoanLocalRepository } from './loan-local-repository';
+export { LoanPaymentLocalRepository } from './loan-payment-local-repository';
+export { ReminderLocalRepository } from './reminder-local-repository';
+export { CurrencyLocalRepository } from './currency-local-repository';
+export { PersonLocalRepository } from './person-local-repository';
