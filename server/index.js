@@ -13,6 +13,7 @@ const http = require('http');
 const path = require('path');
 const { promisify } = require('util');
 const { Pool } = require('pg');
+const SCHEMA_SQL = require('./schema-sql');
 
 const scryptAsync = promisify(scrypt);
 const PORT = Number(process.env.PORT || 8787);
@@ -110,6 +111,11 @@ const pool = new Pool({
   connectionString: loadConnectionString(),
   max: 3,
   ssl: { rejectUnauthorized: true },
+});
+
+// Neon closes idle connections. Log that instead of crashing the process.
+pool.on('error', (error) => {
+  console.error('Idle database client error', error.message);
 });
 
 async function hashPassword(password) {
@@ -619,8 +625,7 @@ async function handleRequest(req, res) {
 }
 
 async function applySchema() {
-  const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
-  const statements = sql
+  const statements = SCHEMA_SQL
     .split(';')
     .map((statement) => statement.trim())
     .filter((statement) =>
@@ -633,6 +638,111 @@ async function applySchema() {
   for (const statement of statements) {
     await pool.query(statement);
   }
+}
+
+let schemaReady;
+
+function ensureSchema() {
+  if (!schemaReady) {
+    schemaReady = applySchema().catch((error) => {
+      schemaReady = undefined;
+      throw error;
+    });
+  }
+  return schemaReady;
+}
+
+function headerMap(headers) {
+  const mapped = {};
+  headers.forEach((value, key) => {
+    mapped[key.toLowerCase()] = value;
+  });
+  return mapped;
+}
+
+function createRequest(request, url, body) {
+  const dataListeners = [];
+  const endListeners = [];
+  const errorListeners = [];
+  let delivered = false;
+
+  const req = {
+    method: request.method,
+    url: `${url.pathname}${url.search}`,
+    headers: headerMap(request.headers),
+    on(event, callback) {
+      if (event === 'data') {
+        dataListeners.push(callback);
+        if (delivered && body.length > 0) callback(body);
+      } else if (event === 'end') {
+        endListeners.push(callback);
+        if (delivered) callback();
+      } else if (event === 'error') {
+        errorListeners.push(callback);
+      }
+      return req;
+    },
+    destroy() {},
+  };
+
+  queueMicrotask(() => {
+    delivered = true;
+    if (body.length > 0) {
+      for (const callback of dataListeners) callback(body);
+    }
+    for (const callback of endListeners) callback();
+  });
+
+  return req;
+}
+
+function createResponse() {
+  let status = 200;
+  let headers = {};
+  let resolveResponse;
+  const done = new Promise((resolve) => {
+    resolveResponse = resolve;
+  });
+  const res = {
+    headersSent: false,
+    writeHead(code, responseHeaders) {
+      status = code;
+      headers = responseHeaders || {};
+      this.headersSent = true;
+    },
+    end(payload = '') {
+      this.headersSent = true;
+      resolveResponse(new Response(payload, { status, headers }));
+    },
+  };
+  return { res, done };
+}
+
+async function fetchHandler(request) {
+  const url = new URL(request.url);
+  const body = Buffer.from(await request.arrayBuffer());
+  if (body.length > MAX_BODY_BYTES) {
+    return new Response(JSON.stringify({ error: 'Payload too large' }), {
+      status: 413,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+
+  const req = createRequest(request, url, body);
+  const { res, done } = createResponse();
+
+  try {
+    await ensureSchema();
+    await handleRequest(req, res);
+  } catch (error) {
+    const status = error.status || (error.code === '22P02' ? 400 : error.code === '23505' ? 409 : 500);
+    if (status === 500) console.error(error);
+    if (!res.headersSent) {
+      send(res, status, { error: status === 500 ? 'Database error' : error.message });
+    }
+  }
+
+  return done;
 }
 
 async function main() {
@@ -652,7 +762,11 @@ async function main() {
   });
 }
 
-main().catch((error) => {
-  console.error(error.message || error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.message || error);
+    process.exit(1);
+  });
+}
+
+module.exports = { fetch: fetchHandler };

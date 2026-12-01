@@ -14,11 +14,17 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://br-floral-block-b5fc0z4l-api.compute.c-7.us-east-2.aws.neon.tech"
       }
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://br-floral-block-b5fc0z4l-api.compute.c-7.us-east-2.aws.neon.tech"
       }
     }
   },
